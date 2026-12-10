@@ -1,0 +1,27 @@
+name: 'Zonewatch Domain, SSL, SPF & DMARC Check'
+description: 'Checks domain expiry (RDAP), TLS certificate expiry, SPF and DMARC. Fails the job before anything lapses.'
+author: 'Symlink'
+branding:
+  icon: 'shield'
+  color: 'green'
+
+inputs:
+  domains:
+    description: 'Domains to check, separated by newlines or commas (for example: example.com, example.org).'
+    required: true
+  warn-days:
+    description: 'Warn when a domain or certificate expires in this many days or fewer.'
+    required: false
+    default: '30'
+  fail-days:
+    description: 'Fail the job when a domain or certificate expires in this many days or fewer (or has expired).'
+    required: false
+    default: '7'
+  checks:
+    description: 'Checks to run, any of: expiry, tls, spf, dmarc (comma or space separated). Default: all.'
+    required: false
+    default: 'expiry,tls,spf,dmarc'
+
+runs:
+  using: 'node24'
+  main: 'dist/index.js'

@@ -1,0 +1,26 @@
+{
+  "name": "zonewatch-action",
+  "version": "1.0.0",
+  "private": true,
+  "description": "GitHub Action that checks domain expiry (RDAP), TLS certificate expiry, SPF and DMARC records.",
+  "license": "MIT",
+  "main": "dist/index.js",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "build": "node scripts/build.js",
+    "check-dist": "node scripts/build.js --check",
+    "test": "node --test"
+  },
+  "keywords": [
+    "github-action",
+    "domain-expiry",
+    "ssl-expiry",
+    "tls",
+    "certificate",
+    "rdap",
+    "spf",
+    "dmarc"
+  ]
+}
