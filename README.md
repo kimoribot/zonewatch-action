@@ -1,5 +1,7 @@
 # zonewatch-action
 
+[![symlink.online: TLS 87 days, DMARC p=none](https://zonewatch.symlink.online/badge/symlink.online.svg)](https://zonewatch.symlink.online/report/symlink.online)
+
 A GitHub Action that checks your domains before something lapses:
 
 - **Domain expiry**: the registration expiry date, from the registry's RDAP service.
@@ -98,6 +100,12 @@ Example job summary:
   `_dmarc.<domain>` for the exact name given.
 - **Scheduled workflows are best effort.** GitHub can delay scheduled runs, and in public repositories it disables
   scheduled workflows after 60 days without repository activity.
+
+## The badge
+
+That badge at the top is live. Put one on your own README: open a report page for your domain at
+`https://zonewatch.symlink.online/report/<your-domain>` and copy the Markdown snippet. No account needed;
+the badge refreshes every 6 hours.
 
 ## Alerts without CI
 
