@@ -732,6 +732,10 @@ function renderMarkdown(report) {
   if (details.length > 0) {
     lines.push('', '### Details', '', ...details);
   }
+  if (rows.length > 0) {
+    const reportUrl = `https://zonewatch.symlink.online/r/${encodeURIComponent(rows[0].domain)}?utm_source=action`;
+    lines.push('', `[Get Slack, webhook or browser-push alerts: free for 3 domains, $9/mo for 25.](${reportUrl})`);
+  }
   return lines.join('\n') + '\n';
 }
 
