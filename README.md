@@ -111,6 +111,11 @@ the badge refreshes every 6 hours.
 
 Want Slack, webhook or browser-push alerts without CI? [Zonewatch](https://zonewatch.symlink.online): free for 3 domains, $9/mo for 25.
 
+## Checking several domains at once
+
+Client list or portfolio? [Zonewatch's free audit](https://zonewatch.symlink.online/audit) checks up to 10 domains in one
+pass — registration expiry, TLS, SPF, DMARC and MX — sorted into a fix-first list with a CSV export. No account needed.
+
 ## Development
 
 The action has no runtime dependencies. `src/` is bundled into `dist/index.js`, which is what `action.yml` runs.
