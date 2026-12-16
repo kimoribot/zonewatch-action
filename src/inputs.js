@@ -2,7 +2,13 @@
 
 const { domainToASCII } = require('node:url');
 
-const ALL_CHECKS = Object.freeze(['expiry', 'tls', 'spf', 'dmarc']);
+// Checks run when the "checks" input is empty (action.yml has the same default).
+const DEFAULT_CHECKS = Object.freeze(['expiry', 'tls', 'spf', 'dmarc']);
+// Every check, in column order. MX is opt-in so that existing workflows make
+// no extra DNS queries after an upgrade.
+const AVAILABLE_CHECKS = Object.freeze([...DEFAULT_CHECKS, 'mx']);
+// v1 name for DEFAULT_CHECKS.
+const ALL_CHECKS = DEFAULT_CHECKS;
 const DEFAULT_WARN_DAYS = 30;
 const DEFAULT_FAIL_DAYS = 7;
 
@@ -63,17 +69,34 @@ function parseDays(name, value, fallback) {
 
 function parseChecks(value) {
   const requested = splitList(value, /[\s,]+/).map((item) => item.toLowerCase());
-  if (requested.length === 0) return [...ALL_CHECKS];
-  const unknown = requested.filter((item) => !ALL_CHECKS.includes(item));
+  if (requested.length === 0) return [...DEFAULT_CHECKS];
+  const unknown = requested.filter((item) => !AVAILABLE_CHECKS.includes(item));
   if (unknown.length > 0) {
-    throw new InputError(`Unknown check(s): ${unknown.join(', ')}. Valid checks: ${ALL_CHECKS.join(', ')}`);
+    throw new InputError(`Unknown check(s): ${unknown.join(', ')}. Valid checks: ${AVAILABLE_CHECKS.join(', ')}`);
   }
   // Keep a stable column order regardless of how the user listed them.
-  return ALL_CHECKS.filter((check) => requested.includes(check));
+  return AVAILABLE_CHECKS.filter((check) => requested.includes(check));
+}
+
+/** Parse a true/false input (any case), as @actions/core's getBooleanInput does. */
+function parseBoolean(name, value, fallback) {
+  const text = String(value ?? '').trim().toLowerCase();
+  if (text === '') return fallback;
+  if (text === 'true') return true;
+  if (text === 'false') return false;
+  throw new InputError(`"${name}" must be true or false, got "${value}"`);
 }
 
 /**
- * Parse and validate all action inputs.
+ * Parse and validate the inputs that only affect the job summary.
+ * @param {(name: string) => string} getInput
+ */
+function parseSummaryOptions(getInput) {
+  return { summaryLink: parseBoolean('summary-link', getInput('summary-link'), true) };
+}
+
+/**
+ * Parse and validate the inputs that decide what is checked.
  * @param {(name: string) => string} getInput
  */
 function parseInputs(getInput) {
@@ -89,6 +112,8 @@ function parseInputs(getInput) {
 
 module.exports = {
   ALL_CHECKS,
+  DEFAULT_CHECKS,
+  AVAILABLE_CHECKS,
   DEFAULT_WARN_DAYS,
   DEFAULT_FAIL_DAYS,
   InputError,
@@ -96,5 +121,7 @@ module.exports = {
   parseDomains,
   parseDays,
   parseChecks,
+  parseBoolean,
+  parseSummaryOptions,
   parseInputs,
 };

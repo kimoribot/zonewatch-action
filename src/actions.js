@@ -36,4 +36,21 @@ function appendSummary(markdown, env = process.env) {
   return true;
 }
 
-module.exports = { getInput, escapeCommandData, annotation, appendSummary };
+/**
+ * Set a step output by appending "name=value" to the file in GITHUB_OUTPUT.
+ * Returns false when not running inside GitHub Actions (no GITHUB_OUTPUT).
+ * Only single-line values are supported: a newline would let the value
+ * smuggle in other outputs.
+ */
+function setOutput(name, value, env = process.env) {
+  const text = String(value);
+  if (/[\r\n]/.test(name) || /[\r\n]/.test(text) || name.includes('=')) {
+    throw new Error(`setOutput: output "${name}" must be a single line without "=" in its name`);
+  }
+  const file = env.GITHUB_OUTPUT;
+  if (!file) return false;
+  fs.appendFileSync(file, `${name}=${text}${os.EOL}`, 'utf8');
+  return true;
+}
+
+module.exports = { getInput, escapeCommandData, annotation, appendSummary, setOutput };

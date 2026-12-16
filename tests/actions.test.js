@@ -5,7 +5,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { annotation, appendSummary } = require('../src/actions');
+const { annotation, appendSummary, setOutput } = require('../src/actions');
 const { escapeCell } = require('../src/summary');
 const { fetchJson, HttpError } = require('../src/http');
 
@@ -24,6 +24,27 @@ test('appendSummary appends to the GITHUB_STEP_SUMMARY file, or reports it is ab
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('setOutput appends name=value to GITHUB_OUTPUT, or reports it is absent', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'zonewatch-test-'));
+  try {
+    const file = path.join(dir, 'output.txt');
+    fs.writeFileSync(file, `earlier=1${os.EOL}`);
+    assert.equal(setOutput('failing_count', 3, { GITHUB_OUTPUT: file }), true);
+    assert.equal(setOutput('days_to_first_expiry', '', { GITHUB_OUTPUT: file }), true);
+    assert.equal(fs.readFileSync(file, 'utf8'), `earlier=1${os.EOL}failing_count=3${os.EOL}days_to_first_expiry=${os.EOL}`);
+    assert.equal(setOutput('failing_count', 3, {}), false);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('setOutput refuses values that could inject another output', () => {
+  const env = { GITHUB_OUTPUT: path.join(os.tmpdir(), 'zonewatch-never-written.txt') };
+  assert.throws(() => setOutput('failing_count', '0\nfailing_count=99', env), /single line/);
+  assert.throws(() => setOutput('a=b', '1', env), /single line/);
+  assert.equal(fs.existsSync(env.GITHUB_OUTPUT), false);
 });
 
 test('table cells escape pipes and newlines', () => {

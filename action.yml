@@ -18,9 +18,19 @@ inputs:
     required: false
     default: '7'
   checks:
-    description: 'Checks to run, any of: expiry, tls, spf, dmarc (comma or space separated). Default: all.'
+    description: 'Checks to run, any of: expiry, tls, spf, dmarc, mx (comma or space separated). Default: expiry,tls,spf,dmarc (mx is opt-in).'
     required: false
     default: 'expiry,tls,spf,dmarc'
+  summary-link:
+    description: 'End the job summary with plain links to the free Zonewatch audit (domains pre-filled) and alerts page. Set to false to leave them out. Nothing is sent anywhere either way.'
+    required: false
+    default: 'true'
+
+outputs:
+  failing_count:
+    description: 'Number of domains with a failing check (0 when nothing failed).'
+  days_to_first_expiry:
+    description: 'Whole days until the soonest domain or certificate expiry across all domains; negative if one has already expired; empty if no expiry date was found.'
 
 runs:
   using: 'node24'

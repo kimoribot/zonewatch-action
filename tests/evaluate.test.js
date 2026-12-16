@@ -63,6 +63,26 @@ test('SPF/DMARC: present is ok, missing or duplicated is a warning, failed looku
   assert.equal(spf(null, 'DNS lookup for a.com failed (ESERVFAIL)').level, 'unknown');
 });
 
+test('MX: primary exchanger is ok, null MX is ok, missing is a warning, failed lookup is unknown', () => {
+  const mx = (records, error) => evaluateCheck({ check: 'mx', name: 'a.com', records, error }, options);
+  assert.deepEqual(mx([{ exchange: 'mx.a.com', priority: 10 }]), { level: 'ok', text: 'mx.a.com' });
+  assert.deepEqual(
+    mx([
+      { exchange: 'mx1.a.com', priority: 10 },
+      { exchange: 'mx2.a.com', priority: 20 },
+      { exchange: 'mx3.a.com', priority: 30 },
+    ]),
+    { level: 'ok', text: 'mx1.a.com (+2)' },
+  );
+  assert.deepEqual(mx([{ exchange: '', priority: 0 }]), { level: 'ok', text: 'null MX (accepts no mail)' });
+  assert.deepEqual(mx([]), { level: 'warn', text: 'missing', note: 'MX: no record found at a.com' });
+  assert.deepEqual(mx(null, 'DNS lookup for a.com failed (ETIMEOUT)'), {
+    level: 'unknown',
+    text: 'unknown',
+    note: 'MX: DNS lookup for a.com failed (ETIMEOUT)',
+  });
+});
+
 test('row status is the worst level: fail > warn > unknown > ok', () => {
   assert.equal(worstLevel(['ok', 'unknown']), 'unknown');
   assert.equal(worstLevel(['unknown', 'warn', 'ok']), 'warn');

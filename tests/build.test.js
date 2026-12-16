@@ -35,6 +35,15 @@ test('action.yml runs the bundled entry point', () => {
   }
 });
 
+test('action.yml declares summary-link (default true) and the two outputs', () => {
+  const actionYml = fs.readFileSync(path.join(ROOT, 'action.yml'), 'utf8');
+  assert.match(actionYml, /^  summary-link:\n(?: {4}.*\n)*? {4}default: 'true'$/m);
+  assert.match(actionYml, /^outputs:$/m);
+  for (const output of ['failing_count', 'days_to_first_expiry']) {
+    assert.match(actionYml, new RegExp(`^  ${output}:\\n    description: '.+'$`, 'm'), `action.yml declares output ${output}`);
+  }
+});
+
 // Runs the real bundle in a child process with invalid input, which exits before any network access.
 test('the bundle runs standalone and reports input errors', () => {
   const env = { PATH: process.env.PATH, INPUT_DOMAINS: 'not a domain' };

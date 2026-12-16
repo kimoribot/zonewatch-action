@@ -22,14 +22,15 @@ run().then(
 "src/run.js": function (module, exports, __zwRequire) {
 'use strict';
 
-const { getInput, annotation, appendSummary } = __zwRequire("src/actions.js");
-const { parseInputs, InputError } = __zwRequire("src/inputs.js");
+const { getInput, annotation, appendSummary, setOutput } = __zwRequire("src/actions.js");
+const { parseInputs, parseSummaryOptions, InputError } = __zwRequire("src/inputs.js");
 const { fetchJson } = __zwRequire("src/http.js");
 const { createExpiryChecker } = __zwRequire("src/checks/expiry.js");
 const { checkTls, fetchCertificate } = __zwRequire("src/checks/tls.js");
-const { checkSpf, checkDmarc, createResolveTxt } = __zwRequire("src/checks/dns.js");
+const { checkSpf, checkDmarc, checkMx, createResolveTxt, createResolveMx } = __zwRequire("src/checks/dns.js");
 const { evaluateDomain } = __zwRequire("src/evaluate.js");
 const { renderMarkdown, renderText } = __zwRequire("src/summary.js");
+const { actionOutputs, failingCount } = __zwRequire("src/outputs.js");
 
 // Domains checked at once; keeps RDAP servers from rate-limiting a long list.
 const DOMAIN_CONCURRENCY = 4;
@@ -41,6 +42,7 @@ function createDefaultDeps() {
   return {
     fetchJson: (url, options) => fetchJson(url, options),
     resolveTxt: createResolveTxt(),
+    resolveMx: createResolveMx(),
     getCertificate: (domain) => fetchCertificate(domain),
     now: () => new Date(),
   };
@@ -67,6 +69,7 @@ async function checkDomains({ domains, checks, warnDays, failDays }, deps) {
     tls: (domain) => checkTls(domain, { getCertificate: deps.getCertificate }),
     spf: (domain) => checkSpf(domain, { resolveTxt: deps.resolveTxt }),
     dmarc: (domain) => checkDmarc(domain, { resolveTxt: deps.resolveTxt }),
+    mx: (domain) => checkMx(domain, { resolveMx: deps.resolveMx }),
   };
   const checkedAt = deps.now();
 
@@ -111,8 +114,10 @@ function annotationsFor(report) {
  */
 async function run({ env = process.env, deps, log = console.log } = {}) {
   let inputs;
+  let summaryOptions;
   try {
     inputs = parseInputs((name) => getInput(name, env));
+    summaryOptions = parseSummaryOptions((name) => getInput(name, env));
   } catch (err) {
     if (err instanceof InputError) {
       log(annotation('error', err.message));
@@ -126,10 +131,12 @@ async function run({ env = process.env, deps, log = console.log } = {}) {
   log(renderText(report));
   for (const line of annotationsFor(report)) log(line);
 
-  const markdown = renderMarkdown(report);
+  const markdown = renderMarkdown(report, summaryOptions);
   if (!appendSummary(markdown, env)) log(`\n${markdown}`);
 
-  const failedCount = report.rows.filter((row) => row.status === 'fail').length;
+  for (const [name, value] of Object.entries(actionOutputs(report))) setOutput(name, value, env);
+
+  const failedCount = failingCount(report.rows);
   if (failedCount > 0) {
     log(`${failedCount} of ${report.rows.length} domain(s) failed: something expires within ${report.failDays} days or has expired.`);
     return 1;
@@ -178,14 +185,37 @@ function appendSummary(markdown, env = process.env) {
   return true;
 }
 
-module.exports = { getInput, escapeCommandData, annotation, appendSummary };
+/**
+ * Set a step output by appending "name=value" to the file in GITHUB_OUTPUT.
+ * Returns false when not running inside GitHub Actions (no GITHUB_OUTPUT).
+ * Only single-line values are supported: a newline would let the value
+ * smuggle in other outputs.
+ */
+function setOutput(name, value, env = process.env) {
+  const text = String(value);
+  if (/[\r\n]/.test(name) || /[\r\n]/.test(text) || name.includes('=')) {
+    throw new Error(`setOutput: output "${name}" must be a single line without "=" in its name`);
+  }
+  const file = env.GITHUB_OUTPUT;
+  if (!file) return false;
+  fs.appendFileSync(file, `${name}=${text}${os.EOL}`, 'utf8');
+  return true;
+}
+
+module.exports = { getInput, escapeCommandData, annotation, appendSummary, setOutput };
 },
 "src/inputs.js": function (module, exports, __zwRequire) {
 'use strict';
 
 const { domainToASCII } = require('node:url');
 
-const ALL_CHECKS = Object.freeze(['expiry', 'tls', 'spf', 'dmarc']);
+// Checks run when the "checks" input is empty (action.yml has the same default).
+const DEFAULT_CHECKS = Object.freeze(['expiry', 'tls', 'spf', 'dmarc']);
+// Every check, in column order. MX is opt-in so that existing workflows make
+// no extra DNS queries after an upgrade.
+const AVAILABLE_CHECKS = Object.freeze([...DEFAULT_CHECKS, 'mx']);
+// v1 name for DEFAULT_CHECKS.
+const ALL_CHECKS = DEFAULT_CHECKS;
 const DEFAULT_WARN_DAYS = 30;
 const DEFAULT_FAIL_DAYS = 7;
 
@@ -246,17 +276,34 @@ function parseDays(name, value, fallback) {
 
 function parseChecks(value) {
   const requested = splitList(value, /[\s,]+/).map((item) => item.toLowerCase());
-  if (requested.length === 0) return [...ALL_CHECKS];
-  const unknown = requested.filter((item) => !ALL_CHECKS.includes(item));
+  if (requested.length === 0) return [...DEFAULT_CHECKS];
+  const unknown = requested.filter((item) => !AVAILABLE_CHECKS.includes(item));
   if (unknown.length > 0) {
-    throw new InputError(`Unknown check(s): ${unknown.join(', ')}. Valid checks: ${ALL_CHECKS.join(', ')}`);
+    throw new InputError(`Unknown check(s): ${unknown.join(', ')}. Valid checks: ${AVAILABLE_CHECKS.join(', ')}`);
   }
   // Keep a stable column order regardless of how the user listed them.
-  return ALL_CHECKS.filter((check) => requested.includes(check));
+  return AVAILABLE_CHECKS.filter((check) => requested.includes(check));
+}
+
+/** Parse a true/false input (any case), as @actions/core's getBooleanInput does. */
+function parseBoolean(name, value, fallback) {
+  const text = String(value ?? '').trim().toLowerCase();
+  if (text === '') return fallback;
+  if (text === 'true') return true;
+  if (text === 'false') return false;
+  throw new InputError(`"${name}" must be true or false, got "${value}"`);
 }
 
 /**
- * Parse and validate all action inputs.
+ * Parse and validate the inputs that only affect the job summary.
+ * @param {(name: string) => string} getInput
+ */
+function parseSummaryOptions(getInput) {
+  return { summaryLink: parseBoolean('summary-link', getInput('summary-link'), true) };
+}
+
+/**
+ * Parse and validate the inputs that decide what is checked.
  * @param {(name: string) => string} getInput
  */
 function parseInputs(getInput) {
@@ -272,6 +319,8 @@ function parseInputs(getInput) {
 
 module.exports = {
   ALL_CHECKS,
+  DEFAULT_CHECKS,
+  AVAILABLE_CHECKS,
   DEFAULT_WARN_DAYS,
   DEFAULT_FAIL_DAYS,
   InputError,
@@ -279,6 +328,8 @@ module.exports = {
   parseDomains,
   parseDays,
   parseChecks,
+  parseBoolean,
+  parseSummaryOptions,
   parseInputs,
 };
 },
@@ -529,9 +580,22 @@ const NO_RECORD_CODES = new Set([dns.NODATA, dns.NOTFOUND]);
 const SPF_RE = /^v=spf1(\s|$)/i;
 const DMARC_RE = /^v\s*=\s*DMARC1\s*(;|$)/i;
 
-function createResolveTxt({ timeoutMs = 5000, tries = 2 } = {}) {
-  const resolver = new dns.promises.Resolver({ timeout: timeoutMs, tries });
+function createResolver({ timeoutMs = 5000, tries = 2 } = {}) {
+  return new dns.promises.Resolver({ timeout: timeoutMs, tries });
+}
+
+function createResolveTxt(options) {
+  const resolver = createResolver(options);
   return (name) => resolver.resolveTxt(name);
+}
+
+function createResolveMx(options) {
+  const resolver = createResolver(options);
+  return (name) => resolver.resolveMx(name);
+}
+
+function lookupError(name, err) {
+  return `DNS lookup for ${name} failed (${(err && (err.code || err.message)) || err})`;
 }
 
 /** Look up TXT records, joining each record's character-strings. */
@@ -541,7 +605,7 @@ async function lookupTxt(name, resolveTxt) {
     return { records: answers.map((chunks) => (Array.isArray(chunks) ? chunks.join('') : String(chunks))) };
   } catch (err) {
     if (err && NO_RECORD_CODES.has(err.code)) return { records: [] };
-    return { error: `DNS lookup for ${name} failed (${(err && (err.code || err.message)) || err})` };
+    return { error: lookupError(name, err) };
   }
 }
 
@@ -572,7 +636,29 @@ function dmarcPolicy(record) {
   return match ? match[1].toLowerCase() : null;
 }
 
-module.exports = { createResolveTxt, lookupTxt, checkSpf, checkDmarc, dmarcPolicy };
+/**
+ * MX: the domain's mail exchangers, lowest priority (most preferred) first.
+ * Never throws: { check: 'mx', name, records: {exchange, priority}[]|null, error?: string }.
+ */
+async function checkMx(domain, { resolveMx }) {
+  try {
+    const answers = await resolveMx(domain);
+    const records = answers
+      .map(({ exchange, priority }) => ({ exchange: String(exchange), priority: Number(priority) }))
+      .sort((a, b) => a.priority - b.priority);
+    return { check: 'mx', name: domain, records };
+  } catch (err) {
+    if (err && NO_RECORD_CODES.has(err.code)) return { check: 'mx', name: domain, records: [] };
+    return { check: 'mx', name: domain, records: null, error: lookupError(domain, err) };
+  }
+}
+
+/** RFC 7505 "null MX": a single MX for the root name, meaning the domain accepts no mail. */
+function isNullMx(records) {
+  return records.length === 1 && (records[0].exchange === '' || records[0].exchange === '.');
+}
+
+module.exports = { createResolveTxt, createResolveMx, lookupTxt, checkSpf, checkDmarc, dmarcPolicy, checkMx, isNullMx };
 },
 "src/evaluate.js": function (module, exports, __zwRequire) {
 'use strict';
@@ -582,9 +668,10 @@ module.exports = { createResolveTxt, lookupTxt, checkSpf, checkDmarc, dmarcPolic
 //   - expiry and TLS: fail when <= fail-days left (or already expired),
 //     warn when <= warn-days left.
 //   - SPF and DMARC: a missing or duplicated record is a warning, never a failure.
+//   - MX (opt-in): no record is a warning, never a failure; a null MX is ok.
 //   - anything that could not be checked is "unknown": reported, never a failure.
 
-const { dmarcPolicy } = __zwRequire("src/checks/dns.js");
+const { dmarcPolicy, isNullMx } = __zwRequire("src/checks/dns.js");
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const LEVELS = Object.freeze(['ok', 'unknown', 'warn', 'fail']);
@@ -593,6 +680,7 @@ const CHECK_LABELS = Object.freeze({
   tls: 'TLS certificate',
   spf: 'SPF',
   dmarc: 'DMARC',
+  mx: 'MX',
 });
 
 function worstLevel(levels) {
@@ -652,13 +740,26 @@ function evaluateTxt(result) {
   return { level: 'ok', text: 'present' };
 }
 
+function evaluateMx(result) {
+  if (!Array.isArray(result.records)) {
+    return { level: 'unknown', text: 'unknown', note: `MX: ${result.error || 'lookup failed'}` };
+  }
+  if (result.records.length === 0) {
+    return { level: 'warn', text: 'missing', note: `MX: no record found at ${result.name}` };
+  }
+  if (isNullMx(result.records)) return { level: 'ok', text: 'null MX (accepts no mail)' };
+  const [primary, ...others] = result.records;
+  return { level: 'ok', text: others.length > 0 ? `${primary.exchange} (+${others.length})` : primary.exchange };
+}
+
 /**
  * Evaluate one check result.
- * @returns {{ level: string, text: string, note?: string }}
+ * @returns {{ level: string, text: string, note?: string, days?: number }}
  */
 function evaluateCheck(result, options) {
   if (result.check === 'expiry' || result.check === 'tls') return evaluateDated(result, options);
   if (result.check === 'spf' || result.check === 'dmarc') return evaluateTxt(result);
+  if (result.check === 'mx') return evaluateMx(result);
   throw new Error(`unknown check "${result.check}"`);
 }
 
@@ -681,31 +782,124 @@ const COLUMN_TITLES = Object.freeze({
   tls: 'TLS certificate',
   spf: 'SPF',
   dmarc: 'DMARC',
+  mx: 'MX',
 });
+
+// Checks where a missing record is a warning, never a failure.
+const MAIL_CHECK_TITLES = Object.freeze({ spf: 'SPF', dmarc: 'DMARC', mx: 'MX' });
 
 const ICONS = Object.freeze({ ok: '✅', unknown: '❔', warn: '⚠️', fail: '❌' });
 const STATUS_TEXT = Object.freeze({ ok: 'OK', unknown: 'Unknown', warn: 'Warning', fail: 'Fail' });
 
+// Fix-first order: failures, then warnings; unknowns are listed on their own.
+const SEVERITY = Object.freeze({ fail: 0, warn: 1, unknown: 2 });
+
+const SITE_URL = 'https://zonewatch.symlink.online';
+// The free audit checks up to this many domains in one pass.
+const AUDIT_MAX_DOMAINS = 10;
+// Query parameter the audit page reads to pre-fill its domain list.
+const AUDIT_DOMAINS_PARAM = 'domains';
+
+// Control characters (U+0000-U+001F, U+007F) and the Unicode line and paragraph
+// separators (U+2028, U+2029): any of them could end a table row or list item.
+// Built from code points so the source file holds no invisible characters.
+const fromCode = (code) => String.fromCharCode(code);
+const LINE_BREAK_RE = new RegExp(`[${fromCode(0x00)}-${fromCode(0x1f)}${fromCode(0x7f)}${fromCode(0x2028)}${fromCode(0x2029)}]+`, 'g');
+// Characters that could start Markdown or HTML markup: links and images ([ ] < >),
+// code spans, emphasis, strikethrough, entities, math, and the table's own pipes.
+// Underscores and parentheses are left alone: on their own they cannot make a
+// link or HTML, and "_dmarc.example.com" stays readable in the raw Markdown.
+const MARKDOWN_SPECIAL_RE = /[\\`*[\]<>~&$|]/g;
+
+/** Make any string safe to place inside a table cell or list item as plain text. */
 function escapeCell(value) {
-  return String(value).replace(/\\/g, '\\\\').replace(/\|/g, '\\|').replace(/\r?\n/g, ' ');
+  return String(value)
+    .replace(LINE_BREAK_RE, ' ')
+    .replace(MARKDOWN_SPECIAL_RE, (char) => `\\${char}`);
+}
+
+/** encodeURIComponent, plus the characters it leaves that could end a Markdown link: ! ' ( ) *. */
+function encodeUrlComponent(value) {
+  return encodeURIComponent(value).replace(/[!'()*]/g, (char) => `%${char.charCodeAt(0).toString(16).toUpperCase()}`);
 }
 
 function formatTimestamp(date) {
   return `${date.toISOString().slice(0, 16).replace('T', ' ')} UTC`;
 }
 
-function notesFor(row) {
-  return Object.values(row.cells)
-    .filter((cell) => cell.note)
-    .map((cell) => ({ level: cell.level, note: cell.note }));
+/** The free audit page with (up to AUDIT_MAX_DOMAINS of) the domains pre-filled. */
+function auditUrl(domains) {
+  const prefill = domains.slice(0, AUDIT_MAX_DOMAINS).join(',');
+  return `${SITE_URL}/audit?${AUDIT_DOMAINS_PARAM}=${encodeUrlComponent(prefill)}&utm_source=action`;
+}
+
+/** The public report page for one domain. */
+function reportUrl(domain) {
+  return `${SITE_URL}/report/${encodeUrlComponent(domain)}?utm_source=action`;
+}
+
+/** Every cell with a note, as { domain, level, note, days }. */
+function issuesFor(rows) {
+  return rows.flatMap((row) =>
+    Object.values(row.cells)
+      .filter((cell) => cell.note)
+      .map((cell) => ({ domain: row.domain, level: cell.level, note: cell.note, days: cell.days })),
+  );
+}
+
+const daysOf = (issue) => (Number.isFinite(issue.days) ? issue.days : Number.POSITIVE_INFINITY);
+
+/** Worst level first, then whatever lapses soonest. Ties keep table order (sort is stable). */
+function compareIssues(a, b) {
+  const bySeverity = SEVERITY[a.level] - SEVERITY[b.level];
+  if (bySeverity !== 0) return bySeverity;
+  const [da, db] = [daysOf(a), daysOf(b)];
+  if (da === db) return 0;
+  return da < db ? -1 : 1;
+}
+
+/** Issues to fix (failures and warnings, worst first) and checks that could not be done. */
+function fixFirst(rows) {
+  const sorted = issuesFor(rows).sort(compareIssues);
+  return {
+    toFix: sorted.filter((issue) => issue.level !== 'unknown'),
+    unchecked: sorted.filter((issue) => issue.level === 'unknown'),
+  };
+}
+
+function issueLine(issue) {
+  return `- ${ICONS[issue.level]} **${escapeCell(issue.domain)}**: ${escapeCell(issue.note)}`;
+}
+
+function legendLine({ checks, warnDays, failDays, checkedAt }) {
+  const mailChecks = checks.filter((check) => check in MAIL_CHECK_TITLES).map((check) => MAIL_CHECK_TITLES[check]);
+  const parts = [`Warns at ${warnDays} days or fewer, fails at ${failDays} days or fewer.`];
+  if (mailChecks.length > 0) parts.push(`Missing ${mailChecks.join('/')} is a warning.`);
+  parts.push(`Checked ${formatTimestamp(checkedAt)}.`);
+  return parts.join(' ');
+}
+
+/** Plain Markdown links to Zonewatch. No images, so rendering the summary contacts no one. */
+function footerLines(rows) {
+  const domains = rows.map((row) => row.domain);
+  let which = 'these domains';
+  if (domains.length === 1) which = 'this domain';
+  else if (domains.length > AUDIT_MAX_DOMAINS) which = `the first ${AUDIT_MAX_DOMAINS} of these ${domains.length} domains`;
+  return [
+    `[Check ${which} in the free Zonewatch audit](${auditUrl(domains)}): ` +
+      'expiry, TLS, SPF, DMARC and MX in one fix-first list. No account needed.',
+    '',
+    `[Get Slack, webhook or browser-push alerts: free for 3 domains, $9/mo for 25.](${reportUrl(domains[0])})`,
+  ];
 }
 
 /**
  * Render the job summary Markdown.
  * @param {{ rows: Array, checks: string[], warnDays: number, failDays: number, checkedAt: Date }} report
+ * @param {{ summaryLink?: boolean }} [options] summaryLink: end with links to Zonewatch (default true)
  */
-function renderMarkdown(report) {
-  const { rows, checks, warnDays, failDays, checkedAt } = report;
+function renderMarkdown(report, { summaryLink = true } = {}) {
+  const { rows, checks } = report;
   const header = ['Domain', ...checks.map((check) => COLUMN_TITLES[check]), 'Status'];
   const lines = [
     '## Domain health check',
@@ -720,22 +914,13 @@ function renderMarkdown(report) {
     });
     lines.push(`| ${[escapeCell(row.domain), ...cells, `${ICONS[row.status]} ${STATUS_TEXT[row.status]}`].join(' | ')} |`);
   }
-  lines.push('');
-  lines.push(
-    `Warns at ${warnDays} days or fewer, fails at ${failDays} days or fewer. ` +
-      `Missing SPF/DMARC is a warning. Checked ${formatTimestamp(checkedAt)}.`,
-  );
+  lines.push('', legendLine(report));
 
-  const details = rows.flatMap((row) =>
-    notesFor(row).map(({ level, note }) => `- ${ICONS[level]} **${escapeCell(row.domain)}**: ${escapeCell(note)}`),
-  );
-  if (details.length > 0) {
-    lines.push('', '### Details', '', ...details);
-  }
-  if (rows.length > 0) {
-    const reportUrl = `https://zonewatch.symlink.online/report/${encodeURIComponent(rows[0].domain)}?utm_source=action`;
-    lines.push('', `[Get Slack, webhook or browser-push alerts: free for 3 domains, $9/mo for 25.](${reportUrl})`);
-  }
+  const { toFix, unchecked } = fixFirst(rows);
+  if (toFix.length > 0) lines.push('', '### Fix first', '', ...toFix.map(issueLine));
+  if (unchecked.length > 0) lines.push('', '### Could not check', '', ...unchecked.map(issueLine));
+
+  if (summaryLink && rows.length > 0) lines.push('', ...footerLines(rows));
   return lines.join('\n') + '\n';
 }
 
@@ -749,7 +934,57 @@ function renderText(report) {
   return lines.join('\n');
 }
 
-module.exports = { renderMarkdown, renderText, escapeCell, ICONS, STATUS_TEXT };
+module.exports = {
+  renderMarkdown,
+  renderText,
+  escapeCell,
+  encodeUrlComponent,
+  auditUrl,
+  reportUrl,
+  fixFirst,
+  AUDIT_MAX_DOMAINS,
+  ICONS,
+  STATUS_TEXT,
+};
+},
+"src/outputs.js": function (module, exports, __zwRequire) {
+'use strict';
+
+// Step outputs, so later steps in a workflow can act on the result.
+// Every value is a string, as GitHub Actions outputs always are.
+
+// Checks whose result is a date that can lapse.
+const DATED_CHECKS = Object.freeze(['expiry', 'tls']);
+
+/** Number of domains whose status is "fail". */
+function failingCount(rows) {
+  return rows.filter((row) => row.status === 'fail').length;
+}
+
+/**
+ * Whole days until the soonest domain registration or certificate expiry
+ * across all rows (negative once something has expired), or null when no
+ * expiry date is known.
+ */
+function daysToFirstExpiry(rows) {
+  const days = rows.flatMap((row) =>
+    DATED_CHECKS.map((check) => row.cells[check])
+      .filter((cell) => cell && Number.isFinite(cell.days))
+      .map((cell) => cell.days),
+  );
+  return days.length > 0 ? Math.min(...days) : null;
+}
+
+/** The outputs declared in action.yml, keyed by output name. */
+function actionOutputs(report) {
+  const firstExpiry = daysToFirstExpiry(report.rows);
+  return {
+    failing_count: String(failingCount(report.rows)),
+    days_to_first_expiry: firstExpiry === null ? '' : String(firstExpiry),
+  };
+}
+
+module.exports = { DATED_CHECKS, failingCount, daysToFirstExpiry, actionOutputs };
 }
 };
 const __zwCache = {};

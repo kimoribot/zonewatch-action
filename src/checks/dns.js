@@ -8,9 +8,22 @@ const NO_RECORD_CODES = new Set([dns.NODATA, dns.NOTFOUND]);
 const SPF_RE = /^v=spf1(\s|$)/i;
 const DMARC_RE = /^v\s*=\s*DMARC1\s*(;|$)/i;
 
-function createResolveTxt({ timeoutMs = 5000, tries = 2 } = {}) {
-  const resolver = new dns.promises.Resolver({ timeout: timeoutMs, tries });
+function createResolver({ timeoutMs = 5000, tries = 2 } = {}) {
+  return new dns.promises.Resolver({ timeout: timeoutMs, tries });
+}
+
+function createResolveTxt(options) {
+  const resolver = createResolver(options);
   return (name) => resolver.resolveTxt(name);
+}
+
+function createResolveMx(options) {
+  const resolver = createResolver(options);
+  return (name) => resolver.resolveMx(name);
+}
+
+function lookupError(name, err) {
+  return `DNS lookup for ${name} failed (${(err && (err.code || err.message)) || err})`;
 }
 
 /** Look up TXT records, joining each record's character-strings. */
@@ -20,7 +33,7 @@ async function lookupTxt(name, resolveTxt) {
     return { records: answers.map((chunks) => (Array.isArray(chunks) ? chunks.join('') : String(chunks))) };
   } catch (err) {
     if (err && NO_RECORD_CODES.has(err.code)) return { records: [] };
-    return { error: `DNS lookup for ${name} failed (${(err && (err.code || err.message)) || err})` };
+    return { error: lookupError(name, err) };
   }
 }
 
@@ -51,4 +64,26 @@ function dmarcPolicy(record) {
   return match ? match[1].toLowerCase() : null;
 }
 
-module.exports = { createResolveTxt, lookupTxt, checkSpf, checkDmarc, dmarcPolicy };
+/**
+ * MX: the domain's mail exchangers, lowest priority (most preferred) first.
+ * Never throws: { check: 'mx', name, records: {exchange, priority}[]|null, error?: string }.
+ */
+async function checkMx(domain, { resolveMx }) {
+  try {
+    const answers = await resolveMx(domain);
+    const records = answers
+      .map(({ exchange, priority }) => ({ exchange: String(exchange), priority: Number(priority) }))
+      .sort((a, b) => a.priority - b.priority);
+    return { check: 'mx', name: domain, records };
+  } catch (err) {
+    if (err && NO_RECORD_CODES.has(err.code)) return { check: 'mx', name: domain, records: [] };
+    return { check: 'mx', name: domain, records: null, error: lookupError(domain, err) };
+  }
+}
+
+/** RFC 7505 "null MX": a single MX for the root name, meaning the domain accepts no mail. */
+function isNullMx(records) {
+  return records.length === 1 && (records[0].exchange === '' || records[0].exchange === '.');
+}
+
+module.exports = { createResolveTxt, createResolveMx, lookupTxt, checkSpf, checkDmarc, dmarcPolicy, checkMx, isNullMx };

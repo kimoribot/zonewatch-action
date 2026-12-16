@@ -2,8 +2,8 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { checkSpf, checkDmarc, dmarcPolicy, lookupTxt } = require('../src/checks/dns');
-const { stubResolveTxt } = require('./helpers');
+const { checkSpf, checkDmarc, dmarcPolicy, lookupTxt, checkMx, isNullMx } = require('../src/checks/dns');
+const { stubResolveTxt, stubResolveMx } = require('./helpers');
 
 const zone = {
   'example.com': ['google-site-verification=abc123', 'v=spf1 include:_spf.example.net -all'],
@@ -62,4 +62,48 @@ test('DMARC: a DNS timeout is a failed lookup, not a missing record', async () =
 test('dmarcPolicy reads p= and ignores sp=', () => {
   assert.equal(dmarcPolicy('v=DMARC1; p=Quarantine; pct=100'), 'quarantine');
   assert.equal(dmarcPolicy('v=DMARC1; sp=none; rua=mailto:x@example.com'), null);
+});
+
+const mxDeps = {
+  resolveMx: stubResolveMx({
+    'example.com': [
+      { exchange: 'alt.mx.example.net', priority: 20 },
+      { exchange: 'mx.example.net', priority: 5 },
+    ],
+    'nomail.com': [{ exchange: '', priority: 0 }],
+    'nodata.com': 'ENODATA',
+    'servfail.com': 'ESERVFAIL',
+  }),
+};
+
+test('MX: records sorted by priority, most preferred first', async () => {
+  assert.deepEqual(await checkMx('example.com', mxDeps), {
+    check: 'mx',
+    name: 'example.com',
+    records: [
+      { exchange: 'mx.example.net', priority: 5 },
+      { exchange: 'alt.mx.example.net', priority: 20 },
+    ],
+  });
+});
+
+test('MX: NXDOMAIN or NODATA is no record; other errors are a failed lookup', async () => {
+  assert.deepEqual((await checkMx('nxdomain.com', mxDeps)).records, []);
+  assert.deepEqual((await checkMx('nodata.com', mxDeps)).records, []);
+  const failed = await checkMx('servfail.com', mxDeps);
+  assert.equal(failed.records, null);
+  assert.equal(failed.error, 'DNS lookup for servfail.com failed (ESERVFAIL)');
+  const thrown = await checkMx('x.com', {
+    resolveMx: () => {
+      throw new TypeError('boom');
+    },
+  });
+  assert.equal(thrown.error, 'DNS lookup for x.com failed (boom)');
+});
+
+test('isNullMx: a single MX for the root name (RFC 7505)', async () => {
+  assert.equal(isNullMx((await checkMx('nomail.com', mxDeps)).records), true);
+  assert.equal(isNullMx([{ exchange: '.', priority: 0 }]), true);
+  assert.equal(isNullMx((await checkMx('example.com', mxDeps)).records), false);
+  assert.equal(isNullMx([]), false);
 });

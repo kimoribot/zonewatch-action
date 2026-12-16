@@ -1,13 +1,14 @@
 'use strict';
 
-const { getInput, annotation, appendSummary } = require('./actions');
-const { parseInputs, InputError } = require('./inputs');
+const { getInput, annotation, appendSummary, setOutput } = require('./actions');
+const { parseInputs, parseSummaryOptions, InputError } = require('./inputs');
 const { fetchJson } = require('./http');
 const { createExpiryChecker } = require('./checks/expiry');
 const { checkTls, fetchCertificate } = require('./checks/tls');
-const { checkSpf, checkDmarc, createResolveTxt } = require('./checks/dns');
+const { checkSpf, checkDmarc, checkMx, createResolveTxt, createResolveMx } = require('./checks/dns');
 const { evaluateDomain } = require('./evaluate');
 const { renderMarkdown, renderText } = require('./summary');
+const { actionOutputs, failingCount } = require('./outputs');
 
 // Domains checked at once; keeps RDAP servers from rate-limiting a long list.
 const DOMAIN_CONCURRENCY = 4;
@@ -19,6 +20,7 @@ function createDefaultDeps() {
   return {
     fetchJson: (url, options) => fetchJson(url, options),
     resolveTxt: createResolveTxt(),
+    resolveMx: createResolveMx(),
     getCertificate: (domain) => fetchCertificate(domain),
     now: () => new Date(),
   };
@@ -45,6 +47,7 @@ async function checkDomains({ domains, checks, warnDays, failDays }, deps) {
     tls: (domain) => checkTls(domain, { getCertificate: deps.getCertificate }),
     spf: (domain) => checkSpf(domain, { resolveTxt: deps.resolveTxt }),
     dmarc: (domain) => checkDmarc(domain, { resolveTxt: deps.resolveTxt }),
+    mx: (domain) => checkMx(domain, { resolveMx: deps.resolveMx }),
   };
   const checkedAt = deps.now();
 
@@ -89,8 +92,10 @@ function annotationsFor(report) {
  */
 async function run({ env = process.env, deps, log = console.log } = {}) {
   let inputs;
+  let summaryOptions;
   try {
     inputs = parseInputs((name) => getInput(name, env));
+    summaryOptions = parseSummaryOptions((name) => getInput(name, env));
   } catch (err) {
     if (err instanceof InputError) {
       log(annotation('error', err.message));
@@ -104,10 +109,12 @@ async function run({ env = process.env, deps, log = console.log } = {}) {
   log(renderText(report));
   for (const line of annotationsFor(report)) log(line);
 
-  const markdown = renderMarkdown(report);
+  const markdown = renderMarkdown(report, summaryOptions);
   if (!appendSummary(markdown, env)) log(`\n${markdown}`);
 
-  const failedCount = report.rows.filter((row) => row.status === 'fail').length;
+  for (const [name, value] of Object.entries(actionOutputs(report))) setOutput(name, value, env);
+
+  const failedCount = failingCount(report.rows);
   if (failedCount > 0) {
     log(`${failedCount} of ${report.rows.length} domain(s) failed: something expires within ${report.failDays} days or has expired.`);
     return 1;

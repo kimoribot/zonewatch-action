@@ -73,6 +73,23 @@ function stubResolveTxt(zone) {
   };
 }
 
+/**
+ * resolveMx stub. zone maps name -> array of { exchange, priority }, or an
+ * error code string. Unknown names answer NXDOMAIN (ENOTFOUND).
+ */
+function stubResolveMx(zone) {
+  const calls = [];
+  const resolveMx = async (name) => {
+    calls.push(name);
+    const answer = zone[name];
+    if (answer === undefined) throw dnsError('ENOTFOUND', name);
+    if (typeof answer === 'string') throw dnsError(answer, name);
+    return answer.map((record) => ({ ...record }));
+  };
+  resolveMx.calls = calls;
+  return resolveMx;
+}
+
 /** getCertificate stub. certs maps domain -> Date (expiry) or Error. Unknown domains refuse the connection. */
 function stubGetCertificate(certs) {
   return async (domain) => {
@@ -88,7 +105,13 @@ function forbiddenDeps() {
   const forbid = (what) => () => {
     throw new Error(`${what} must not be called`);
   };
-  return { fetchJson: forbid('fetchJson'), resolveTxt: forbid('resolveTxt'), getCertificate: forbid('getCertificate'), now: () => NOW };
+  return {
+    fetchJson: forbid('fetchJson'),
+    resolveTxt: forbid('resolveTxt'),
+    resolveMx: forbid('resolveMx'),
+    getCertificate: forbid('getCertificate'),
+    now: () => NOW,
+  };
 }
 
 module.exports = {
@@ -101,6 +124,7 @@ module.exports = {
   opensslDate,
   stubFetchJson,
   stubResolveTxt,
+  stubResolveMx,
   stubGetCertificate,
   dnsError,
   forbiddenDeps,

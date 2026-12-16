@@ -2,7 +2,18 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { parseInputs, parseDomains, parseChecks, parseDays, normalizeDomain, InputError, ALL_CHECKS } = require('../src/inputs');
+const {
+  parseInputs,
+  parseDomains,
+  parseChecks,
+  parseDays,
+  parseBoolean,
+  parseSummaryOptions,
+  normalizeDomain,
+  InputError,
+  ALL_CHECKS,
+  DEFAULT_CHECKS,
+} = require('../src/inputs');
 const { getInput } = require('../src/actions');
 
 const inputsFrom = (values) => (name) => values[name] || '';
@@ -39,6 +50,24 @@ test('checks: all by default, subset in canonical order, unknown names rejected'
   assert.deepEqual(parseChecks(''), ALL_CHECKS);
   assert.deepEqual(parseChecks('DMARC, expiry\ntls'), ['expiry', 'tls', 'dmarc']);
   assert.throws(() => parseChecks('expiry,whois'), /Unknown check\(s\): whois/);
+});
+
+test('checks: mx is opt-in, accepted when asked for, and sorts last', () => {
+  assert.deepEqual(DEFAULT_CHECKS, ['expiry', 'tls', 'spf', 'dmarc']);
+  assert.ok(!parseChecks('').includes('mx'));
+  assert.deepEqual(parseChecks('MX, expiry'), ['expiry', 'mx']);
+  assert.deepEqual(parseChecks('mx dmarc spf tls expiry'), ['expiry', 'tls', 'spf', 'dmarc', 'mx']);
+  assert.throws(() => parseChecks('mx,whois'), /Valid checks: expiry, tls, spf, dmarc, mx/);
+});
+
+test('summary-link: on by default, true/false in any case, anything else is an input error', () => {
+  assert.deepEqual(parseSummaryOptions(inputsFrom({})), { summaryLink: true });
+  assert.deepEqual(parseSummaryOptions(inputsFrom({ 'summary-link': 'false' })), { summaryLink: false });
+  assert.equal(parseBoolean('summary-link', 'TRUE', false), true);
+  assert.equal(parseBoolean('summary-link', 'False', true), false);
+  for (const bad of ['no', 'off', '0', 'yes please']) {
+    assert.throws(() => parseBoolean('summary-link', bad, true), new InputError(`"summary-link" must be true or false, got "${bad}"`));
+  }
 });
 
 test('parseInputs: applies defaults', () => {

@@ -5,9 +5,10 @@
 //   - expiry and TLS: fail when <= fail-days left (or already expired),
 //     warn when <= warn-days left.
 //   - SPF and DMARC: a missing or duplicated record is a warning, never a failure.
+//   - MX (opt-in): no record is a warning, never a failure; a null MX is ok.
 //   - anything that could not be checked is "unknown": reported, never a failure.
 
-const { dmarcPolicy } = require('./checks/dns');
+const { dmarcPolicy, isNullMx } = require('./checks/dns');
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const LEVELS = Object.freeze(['ok', 'unknown', 'warn', 'fail']);
@@ -16,6 +17,7 @@ const CHECK_LABELS = Object.freeze({
   tls: 'TLS certificate',
   spf: 'SPF',
   dmarc: 'DMARC',
+  mx: 'MX',
 });
 
 function worstLevel(levels) {
@@ -75,13 +77,26 @@ function evaluateTxt(result) {
   return { level: 'ok', text: 'present' };
 }
 
+function evaluateMx(result) {
+  if (!Array.isArray(result.records)) {
+    return { level: 'unknown', text: 'unknown', note: `MX: ${result.error || 'lookup failed'}` };
+  }
+  if (result.records.length === 0) {
+    return { level: 'warn', text: 'missing', note: `MX: no record found at ${result.name}` };
+  }
+  if (isNullMx(result.records)) return { level: 'ok', text: 'null MX (accepts no mail)' };
+  const [primary, ...others] = result.records;
+  return { level: 'ok', text: others.length > 0 ? `${primary.exchange} (+${others.length})` : primary.exchange };
+}
+
 /**
  * Evaluate one check result.
- * @returns {{ level: string, text: string, note?: string }}
+ * @returns {{ level: string, text: string, note?: string, days?: number }}
  */
 function evaluateCheck(result, options) {
   if (result.check === 'expiry' || result.check === 'tls') return evaluateDated(result, options);
   if (result.check === 'spf' || result.check === 'dmarc') return evaluateTxt(result);
+  if (result.check === 'mx') return evaluateMx(result);
   throw new Error(`unknown check "${result.check}"`);
 }
 
